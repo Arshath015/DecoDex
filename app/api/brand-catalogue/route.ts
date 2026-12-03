@@ -156,12 +156,14 @@ export async function GET(req: NextRequest) {
 
   try {
   const summaries = await Promise.all((brands ?? []).map(async (brand) => {
-    const [all, active] = await Promise.all([
+    const [all, active, imports] = await Promise.all([
       supabase.from("brand_catalogue_products").select("id", { count: "exact", head: true }).eq("brand_id", brand.id),
       supabase.from("brand_catalogue_products").select("id", { count: "exact", head: true }).eq("brand_id", brand.id).is("duplicate_of_id", null),
+      supabase.from("library_import_runs").select("id", { count: "exact", head: true })
+        .eq("brand_id", brand.id).eq("project_id", projectId),
     ]);
-    if (all.error || active.error) {
-      throw new Error(all.error?.message ?? active.error?.message);
+    if (all.error || active.error || imports.error) {
+      throw new Error(all.error?.message ?? active.error?.message ?? imports.error?.message);
     }
     return {
       id: brand.id as string,
@@ -170,15 +172,28 @@ export async function GET(req: NextRequest) {
       productCount: all.count ?? 0,
       activeProductCount: active.count ?? 0,
       archivedDuplicateCount: Math.max(0, (all.count ?? 0) - (active.count ?? 0)),
+      hasImportRun: (imports.count ?? 0) > 0,
       categories: [],
       products: [],
     };
   }));
-  summaries.sort((left, right) =>
+  const importedBrands = summaries
+    .filter((brand) => brand.productCount > 0 || brand.hasImportRun)
+    .map((brand) => ({
+      id: brand.id,
+      name: brand.name,
+      archivedAt: brand.archivedAt,
+      productCount: brand.productCount,
+      activeProductCount: brand.activeProductCount,
+      archivedDuplicateCount: brand.archivedDuplicateCount,
+      categories: brand.categories,
+      products: brand.products,
+    }));
+  importedBrands.sort((left, right) =>
     Number(Boolean(left.archivedAt)) - Number(Boolean(right.archivedAt))
     || left.name.localeCompare(right.name),
   );
-  return NextResponse.json({ brands: summaries });
+  return NextResponse.json({ brands: importedBrands });
   } catch (error) {
     return NextResponse.json(
       { error: error instanceof Error ? error.message : "Could not load brand catalogue summaries." },

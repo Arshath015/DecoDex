@@ -230,6 +230,32 @@ test("reports a rendered page with no product cards instead of inventing URLs", 
   assert.equal(listing.displayedProductCount, null);
 });
 
+test("reports each rendered catalogue page as it starts and completes", async () => {
+  const url = "https://rendered-listing.example/en/products?c=109";
+  const { browser } = mockBrowser(listingHtml(), url);
+  const progress = [];
+
+  const [listing] = await renderCatalogueListings([url], {
+    browserProvider: async () => browser,
+    onPageProgress: (event) => progress.push(event),
+  });
+
+  assert.equal(listing.products.length, 3);
+  assert.deepEqual(progress.map(({ url: pageUrl, index, total, stage }) => ({
+    url: pageUrl,
+    index,
+    total,
+    stage,
+  })), [
+    { url, index: 0, total: 1, stage: "starting" },
+    { url, index: 1, total: 1, stage: "started" },
+    { url, index: 1, total: 1, stage: "completed" },
+  ]);
+  assert.equal(progress[2].productCount, 3);
+  assert.equal(progress[2].httpStatus, 200);
+  assert.ok(progress[2].durationMs >= 0);
+});
+
 test("reports browser launch failures for every requested rendered page", async () => {
   const results = await renderCatalogueListings(
     ["https://unavailable-browser.example/products", "https://unavailable-browser.example/seating"],

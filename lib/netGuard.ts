@@ -64,7 +64,9 @@ export async function guardedFetch(value: string, init: RequestInit = {}, maxRed
     const response = await fetch(current, { ...init, redirect: "manual" });
     const location = response.status >= 300 && response.status < 400 ? response.headers.get("location") : null;
     if (!location) return response;
-    await response.body?.cancel().catch(() => {});
+    // Never await this: Next.js tees fetch bodies, and cancelling one branch
+    // does not settle until the other is cancelled too.
+    void response.body?.cancel().catch(() => {});
     current = new URL(location, current).toString();
   }
   throw new BlockedUrlError("too many redirects");

@@ -56,3 +56,24 @@ test("reviewer is told what is missing or unsure", () => {
   assert.deepEqual(reviewFlags(complete), []);
   assert.equal(reviewFlags({ ...complete, brandName: null, imageUrls: [], categoryHint: "other" }).length, 3);
 });
+
+test("follows a redirect even when cancelling its body never settles", async () => {
+  const original = globalThis.fetch;
+  const seen = [];
+  globalThis.fetch = async (url) => {
+    seen.push(String(url));
+    if (seen.length > 1) return new Response("ok");
+    const body = new ReadableStream({ cancel: () => new Promise(() => {}) });
+    return new Response(body, { status: 301, headers: { location: "/en/" } });
+  };
+  try {
+    const response = await Promise.race([
+      guardedFetch("https://93.184.216.34/"),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("redirect hung")), 2000).unref()),
+    ]);
+    assert.equal(await response.text(), "ok");
+    assert.deepEqual(seen, ["https://93.184.216.34/", "https://93.184.216.34/en/"]);
+  } finally {
+    globalThis.fetch = original;
+  }
+});

@@ -316,7 +316,8 @@ function categoryHintFromLabel(value: string | null | undefined): ProductCategor
   if (exactKeyword) return categoryHintFromSlug(exactKeyword.slug);
 
   const slug = exactSlug;
-  if (!slug || /^(?:all|products?|catalog(?:ue)?|collections?|categories?|news|home)$/.test(slug)) return null;
+  // "Prodotti", "Produits" and similar are route words, not categories.
+  if (!slug || PRODUCT_PATH_MARKERS.has(slug) || /^(?:all|products?|catalog(?:ue)?|collections?|categories?|news|home)$/.test(slug)) return null;
   return { slug, name: titleCaseCategoryLabel(label) };
 }
 

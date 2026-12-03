@@ -81,8 +81,12 @@ export interface BrandCrawlResult {
   };
 }
 
-const COLLECTION_CONCURRENCY = 3;
+const COLLECTION_CONCURRENCY = 8;
 const COLLECTION_TIMEOUT_MS = 12_000;
+// Once plain page reads have found a usable catalogue, the slower steps are cut
+// short: browser rendering costs tens of seconds per page.
+const ENOUGH_STATIC_PRODUCTS = 40;
+const COLLECTION_BUDGET_MS = 40_000;
 const CATEGORY_SEARCH_LIMIT = 20;
 
 function hostOf(url: string): string {
@@ -561,7 +565,9 @@ export async function crawlBrandCatalogue(
     }
 
     let nextSitemapIndex = 0;
+    const collectionDeadline = Date.now() + COLLECTION_BUDGET_MS;
     while ((queue.length > 0 || nextSitemapIndex < sitemapQueue.length) && collectionsCrawled < maxCollections) {
+      if (productUrls.length >= ENOUGH_STATIC_PRODUCTS && Date.now() > collectionDeadline) break;
       if (queue.length === 0) {
         while (
           queue.length < COLLECTION_CONCURRENCY &&
@@ -716,7 +722,7 @@ export async function crawlBrandCatalogue(
       }, opts?.signal);
     }
     if (queue.length > 0 || nextSitemapIndex < sitemapQueue.length) {
-      markTruncated(`Catalogue crawl stopped at its ${maxCollections}-page limit.`);
+      markTruncated(`Catalogue crawl stopped early (page or time limit); ${collectionsCrawled} page(s) were read.`);
     }
 
     if (listingPageUrls.size > 0) {
@@ -736,6 +742,13 @@ export async function crawlBrandCatalogue(
       const confirmed = productUrls.filter((u) => confirmedByNav.has(u));
       const unconfirmed = productUrls.filter((u) => !confirmedByNav.has(u));
       productUrls.splice(0, productUrls.length, ...confirmed, ...unconfirmed);
+    }
+
+    // The user asked for a language (e.g. /en/): when that edition is well
+    // covered, leave out the default-language copies of the same catalogue.
+    if (getLocalePrefix(baseUrl)) {
+      const localized = productUrls.filter((url) => getLocalePrefix(url) === preferredLocale);
+      if (localized.length >= ENOUGH_STATIC_PRODUCTS) productUrls.splice(0, productUrls.length, ...localized);
     }
 
     for (const [categoryUrl, { hint }] of navigationCategoryLabels) {
@@ -810,6 +823,8 @@ export async function crawlBrandCatalogue(
     const queueRender = (job: RenderJob) => {
       const normalizedUrl = normalizeCatalogueUrl(job.url);
       if (!normalizedUrl || queuedRenderUrls.has(normalizedUrl)) return;
+      // Skip translated copies of the catalogue.
+      if (!matchesPreferredLocale(normalizedUrl)) return;
       queuedRenderUrls.add(normalizedUrl);
       renderJobs.push({ ...job, url: normalizedUrl });
     };
@@ -1096,6 +1111,51 @@ export async function crawlBrandCatalogue(
           navigationTimeoutMs: COLLECTION_TIMEOUT_MS,
           contentWaitMs: 7000,
           signal: opts?.signal,
+          onPageProgress: (progress) => {
+            if (progress.stage === "starting") {
+              onProgress?.(`Opening catalogue browser for ${progress.total} page(s)…`);
+              onDiagnostic?.({
+                stage: "browser_render",
+                outcome: "starting",
+                url: progress.url,
+                counts: { pages: progress.total },
+              });
+              return;
+            }
+            if (progress.stage === "started") {
+              onProgress?.(`Rendering catalogue page ${progress.index} of ${progress.total}…`);
+              onDiagnostic?.({
+                stage: "browser_render",
+                outcome: "started",
+                url: progress.url,
+                counts: { page: progress.index, pages: progress.total },
+              });
+              return;
+            }
+            const outcome = progress.error || (progress.httpStatus !== null && progress.httpStatus !== undefined && progress.httpStatus >= 400)
+              ? "failed"
+              : "rendered";
+            onProgress?.(
+              outcome === "failed"
+                ? `Could not render catalogue page ${progress.index} of ${progress.total}.`
+                : `Rendered catalogue page ${progress.index} of ${progress.total}; found ${progress.productCount ?? 0} product links.`,
+            );
+            onDiagnostic?.({
+              stage: "browser_render",
+              outcome,
+              url: progress.url,
+              counts: {
+                page: progress.index,
+                pages: progress.total,
+                products: progress.productCount ?? 0,
+                ...(progress.durationMs !== undefined ? { durationMs: progress.durationMs } : {}),
+                ...(progress.httpStatus !== null && progress.httpStatus !== undefined
+                  ? { httpStatus: progress.httpStatus }
+                  : {}),
+              },
+              ...(progress.error ? { reason: progress.error } : {}),
+            });
+          },
         });
         if (opts?.signal?.aborted) throw new Error("Brand discovery was cancelled.");
       } catch (error) {
@@ -1262,6 +1322,10 @@ export async function crawlBrandCatalogue(
     }
 
     const pagesBeforeRender = renderedPagesCrawled + browserRenderFailures;
+    if (renderJobs.length > 0 && productUrls.length >= ENOUGH_STATIC_PRODUCTS) {
+      markTruncated(`Browser check skipped for ${renderJobs.length} page(s): ${productUrls.length} products were already found.`);
+      renderJobs.length = 0;
+    }
     while (renderJobs.length > 0 && renderedPagesCrawled + browserRenderFailures < maxRenderedPages) {
       const previousQueueLength = renderJobs.length;
       await renderBatch(renderJobs);

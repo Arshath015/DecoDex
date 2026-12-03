@@ -84,10 +84,24 @@ export interface RenderedListingOptions {
   contentWaitMs?: number;
   signal?: AbortSignal;
   browserProvider?: () => Promise<Browser>;
+  onPageProgress?: (progress: RenderedListingPageProgress) => void;
+}
+
+export interface RenderedListingPageProgress {
+  url: string;
+  index: number;
+  total: number;
+  stage: "starting" | "started" | "completed";
+  productCount?: number;
+  httpStatus?: number | null;
+  durationMs?: number;
+  error?: string;
 }
 
 export interface RenderedListingProvider {
-  (urls: string[], options?: Omit<RenderedListingOptions, "browserProvider">): Promise<RenderedListingPage[]>;
+  (urls: string[], options?: Omit<RenderedListingOptions, "browserProvider" | "onPageProgress"> & {
+    onPageProgress?: RenderedListingOptions["onPageProgress"];
+  }): Promise<RenderedListingPage[]>;
 }
 
 function cardIdentity($: CheerioAPI, node: Cheerio<AnyNode>): string {
@@ -572,6 +586,12 @@ export async function renderCatalogueListings(
     contentWaitMs: options.contentWaitMs ?? 7000,
   };
 
+  options.onPageProgress?.({
+    url: urls[0],
+    index: 0,
+    total: urls.length,
+    stage: "starting",
+  });
   let browser: Browser | null = null;
   try {
     browser = await (options.browserProvider ?? openBrowser)();
@@ -583,14 +603,28 @@ export async function renderCatalogueListings(
     options.signal?.addEventListener("abort", closePageOnAbort, { once: true });
     const results: RenderedListingPage[] = [];
     try {
-      for (const url of urls) {
+      for (const [index, url] of urls.entries()) {
+        const pageStartedAt = Date.now();
+        options.onPageProgress?.({ url, index: index + 1, total: urls.length, stage: "started" });
         try {
           if (options.signal?.aborted) throw new Error("Catalogue rendering was cancelled.");
           if (!browser.isConnected() || page.isClosed()) {
             throw new Error("The browser session became unavailable before the next page could be rendered.");
           }
-          results.push(await loadRenderedPage(page, url, settings));
+          const result = await loadRenderedPage(page, url, settings);
+          results.push(result);
+          options.onPageProgress?.({
+            url,
+            index: index + 1,
+            total: urls.length,
+            stage: "completed",
+            productCount: result.products.length,
+            httpStatus: result.httpStatus,
+            durationMs: Date.now() - pageStartedAt,
+            ...(result.error ? { error: result.error } : {}),
+          });
         } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error);
           results.push({
             url,
             title: null,
@@ -604,7 +638,16 @@ export async function renderCatalogueListings(
             unlinkedLoadMore: false,
             cookieOverlayDetected: false,
             cookieOverlayDismissed: false,
-            error: error instanceof Error ? error.message : String(error),
+            error: reason,
+          });
+          options.onPageProgress?.({
+            url,
+            index: index + 1,
+            total: urls.length,
+            stage: "completed",
+            productCount: 0,
+            durationMs: Date.now() - pageStartedAt,
+            error: reason,
           });
           if (options.signal?.aborted) break;
         }

@@ -115,6 +115,7 @@ interface BrandImportRun {
 
 const MAX_PER_CALL = 20;
 const PRODUCT_EXTRACTION_TIMEOUT_MS = 45_000;
+const HOMEPAGE_TIMEOUT_MS = 20_000;
 const CATALOGUE_IDENTITY_FIELDS =
   "source_url, canonical_url, identity_attributes, id, name, slug, description, images, primary_image_url, category_id, category_name, extracted_at, brand_id, brand_name, designer_name, duplicate_of_id";
 
@@ -308,7 +309,11 @@ export async function extractBrandCatalogue(
       onEvent({ type: "phase", phase: "discovering", message: "Fetching brand homepage…", runId });
 
       let homepageFailure: string | null = null;
-      const homepageSignals = await fetchPageSignals(brandUrl, options?.signal).catch((error: unknown) => {
+      const homepageDeadline = AbortSignal.timeout(HOMEPAGE_TIMEOUT_MS);
+      const homepageSignals = await fetchPageSignals(
+        brandUrl,
+        options?.signal ? AbortSignal.any([options.signal, homepageDeadline]) : homepageDeadline,
+      ).catch((error: unknown) => {
         if (options?.signal?.aborted) throw error;
         homepageFailure = error instanceof Error ? error.message : String(error);
         return null;
