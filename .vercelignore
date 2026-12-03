@@ -1,0 +1,11 @@
+node_modules
+.next
+.env*
+Championship-Kit
+competition-submission
+brand-catalogue-extraction
+snapshot
+logo
+diagnostics
+batch-intake-diagnostics
+.claude
